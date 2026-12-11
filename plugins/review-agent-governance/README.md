@@ -28,7 +28,8 @@ action is what turns a localized bug into a public incident.
 Two hooks run around every Claude Code tool call:
 
 1. **`PreToolUse`** checks for a human approval flag outside the project. If
-   absent, evaluates a Cedar policy (`./review-governance.cedar`) that forbids
+   absent, evaluates a Cedar policy (`./review-governance.cedar`, or the policy
+   shipped with the plugin when that file is missing) that forbids
    review-surface actions unconditionally. Cedar deny means the tool call
    exits with code 2 and Claude Code blocks it.
 
@@ -70,6 +71,20 @@ The default policy forbids (unless approved):
   `git push origin :feature`) and **`git push --all`**, which updates `main`
   without naming it
 - **Writes and edits to `.github/workflows/`, `.github/CODEOWNERS`, `.gitlab-ci.yml`, `.circleci/config.yml`, `buildkite/pipeline.yml`**
+- **GitHub MCP server write tools** ([github/github-mcp-server](https://github.com/github/github-mcp-server),
+  names as of v2.3.0): `merge_pull_request`, `pull_request_review_write`,
+  `add_comment_to_pending_review`, `add_reply_to_pull_request_comment`,
+  `add_issue_comment`, `update_issue_comment`, `update_pull_request`, and
+  `issue_write` unless its `method` is `create`. The pre-consolidation names
+  (`create_pull_request_review`, `create_and_submit_pull_request_review`,
+  `create_pending_pull_request_review`, `submit_pending_pull_request_review`,
+  `delete_pending_pull_request_review`, `add_pull_request_review_comment`,
+  `update_issue`) are gated too. They fall under the same approval window as
+  the `gh` commands. `create_pull_request` and `issue_write` with
+  `method: "create"` pass, like `gh pr create` and `gh issue create`.
+- **Tool calls that would change the policy itself**: Write, Edit, and Bash
+  calls that name the active policy file, `review-governance.cedar`, or the
+  shipped policy are denied unless an approval window is open.
 
 Everything else passes through. This plugin is focused on the review
 surface; use it alongside [protect-mcp](../protect-mcp/) if you want
@@ -87,8 +102,9 @@ approval window for those. Other limits:
 
 - When no approval window is open, a `REVIEW_GOVERNANCE_POLICY` that names a
   file that does not exist denies every tool call. With the variable unset
-  and no `./review-governance.cedar`, every tool call is allowed and the hook
-  prints a warning.
+  and no `./review-governance.cedar`, the policy shipped with the plugin
+  (`policies/review-agent-governance.cedar`) applies. If that file is missing
+  too, every tool call is denied.
 - A bare `git push` is allowed. The evaluator sees only the command string,
   not the upstream branch it pushes to.
 - Force and delete flags are matched alone, when a bundle starts with `-f`,
@@ -109,9 +125,31 @@ approval window for those. Other limits:
   variable built in pieces) can still write the flag. The match also
   over-matches: any Bash command containing `approve.sh` is denied, even an
   unrelated script, and even inside an open window.
-- The policy file itself sits in the project, so the agent can rewrite or
-  delete `./review-governance.cedar`. With `REVIEW_GOVERNANCE_POLICY` unset
-  and no policy file, every call is allowed.
+- The policy file is protected the same way as the approval store, by string
+  matching. Outside an approval window the hook denies Write, Edit, MultiEdit,
+  and NotebookEdit calls whose target path, and Bash calls whose command,
+  names `review-governance.cedar`,
+  the basename or resolved path of the active policy, the
+  `REVIEW_GOVERNANCE_POLICY` value, or the shipped policy's path. Bash that
+  spells the path another way (a glob such as `review-gov*`, a variable built
+  in pieces, `find -delete` on the directory) can still change or remove it;
+  removing `./review-governance.cedar` then only falls back to the shipped
+  policy. Tools other than those five (for example a filesystem MCP server)
+  are not checked. The match also over-matches: `cat review-governance.cedar`
+  in Bash is denied; use the Read tool or open a window. A custom policy's
+  file name becomes a match string too, so give it a distinctive name (not,
+  say, `policy.cedar`).
+- The GitHub MCP rules name each tool exactly, because Cedar has no wildcard
+  for entity names. They cover the `mcp__github__` prefix (a server added
+  as `github`, the name in the server's install guide) and
+  `mcp__plugin_github_github__` (the `github` plugin). A server added under
+  another name, or a tool renamed in a later server release, is not matched;
+  add the names with your prefix to your policy. Other GitHub MCP write tools
+  are not gated: `create_or_update_file`, `push_files`, and `delete_file` can
+  write to the default branch or to `.github/workflows/`, and
+  `actions_run_trigger`, `create_branch`, `label_write`, `sub_issue_write`,
+  and `discussion_comment_write` also write. Disable those tools in the
+  server's toolset configuration if the agent must not use them unattended.
 
 ## Installation
 
@@ -119,7 +157,9 @@ approval window for those. Other limits:
 claude plugin install wshobson/agents/review-agent-governance
 ```
 
-Copy the default policy into your project:
+Copy the default policy into your project, from your own terminal (the hook
+denies an agent tool call that names the policy file outside an approval
+window). Without a project copy, the shipped policy applies:
 
 ```bash
 cp .claude/plugins/review-agent-governance/policies/review-agent-governance.cedar \
@@ -294,6 +334,18 @@ check completeness.
 - [Cedar for AI agents](https://github.com/cedar-policy/cedar-for-agents)
 
 ## Upgrading an existing installation
+
+### From 0.3.x to 0.4.0
+
+With `REVIEW_GOVERNANCE_POLICY` unset and no `./review-governance.cedar`, the
+hook now enforces the shipped policy instead of allowing every call. Tool
+calls that name the policy file are denied outside an approval window, so to
+have the agent edit your policy, open a window with `/approve-review` first.
+
+The GitHub MCP rules (8 and 9) are in the shipped policy only. If you copied
+the policy to `./review-governance.cedar` before 0.4.0, MCP merge, review,
+and comment tools stay ungated until you copy the policy again from your own
+terminal, or add rules 8 and 9 to your copy.
 
 ### From 0.2.x to 0.3.0
 

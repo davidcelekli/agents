@@ -22,8 +22,14 @@ forbid bug and the #705 entity-shape regression.
   branches, force pushes (including `--mirror` and `+feature`), and workflow
   writes. Allow guards cover `git push origin maintenance`,
   `gh pr view 42 --comments`, and `gh api repos/o/r/pulls/42`; an allow must
-  not come from evaluate.sh's "no policy file" fallback. A named policy file
-  that is missing must exit 2, and the unset default must exit 0 with a warning.
+  carry protect-mcp's `"allowed":true` verdict. GitHub MCP merge, review, and
+  comment tools (and `issue_write` updates) must be denied, while
+  `issue_write` creates, `create_pull_request`, and `pull_request_read` pass.
+  A named policy file that is missing must exit 2, and the unset default with
+  no project policy must fall back to the shipped policy (deny `gh pr merge`,
+  allow Read). Write, Edit, and Bash calls that name the project, named, or
+  shipped policy must be denied outside a window and allowed inside one; a
+  Write whose content (not path) mentions the policy must pass.
   The #873 cases run from a project directory with the approval store outside
   it: an agent-written `./.review-approved` or an in-project
   `REVIEW_APPROVAL_FLAG` must not open a window, Bash and Write calls that name

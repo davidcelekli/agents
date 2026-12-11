@@ -52,7 +52,10 @@ When writing a review-governance policy:
 
 1. **Start with the plugin's default.** Copy
    `./plugins/review-agent-governance/policies/review-agent-governance.cedar`
-   to `./review-governance.cedar` and edit from there. The defaults cover
+   to `./review-governance.cedar` and edit from there. The hook denies
+   Write, Edit, and Bash calls that name the policy file unless the user has
+   opened an approval window with `/approve-review`, so ask for one before
+   writing, or hand the user the policy text to save. The defaults cover
    GitHub / GitLab / protected branches / CI paths and are a sound baseline.
 
 2. **Extend for the project's specific surfaces.** If the team uses Linear,

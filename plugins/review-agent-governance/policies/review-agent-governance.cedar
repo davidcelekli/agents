@@ -225,6 +225,69 @@ forbid (
      context.input.file_path like "*buildkite/*pipeline.yml*")
 };
 
+// 8. GitHub MCP server write tools (github/github-mcp-server). These are the
+//    MCP equivalents of the gh commands in rule 1, so they need the same
+//    approval window: merge, create/submit/delete reviews, review comments,
+//    issue and pull request comments, and pull request edits (which can also
+//    close a pull request). Tool names are from the server's README at v2.3.0;
+//    the older names before the review tools were merged into
+//    `pull_request_review_write` and `update_issue` into `issue_write` are
+//    listed too. Cedar has no wildcard for entity names, so each tool is named
+//    under the two prefixes Claude Code uses: `mcp__github__` for a server
+//    added as `github` (the name in the server's install guide) and
+//    `mcp__plugin_github_github__` for the `github` plugin. A server added
+//    under another name is not matched; copy the names with that prefix.
+forbid (
+    principal,
+    action == Action::"MCP::Tool::call",
+    resource
+) when {
+    [
+     Tool::"mcp__github__merge_pull_request",
+     Tool::"mcp__github__pull_request_review_write",
+     Tool::"mcp__github__add_comment_to_pending_review",
+     Tool::"mcp__github__add_reply_to_pull_request_comment",
+     Tool::"mcp__github__add_issue_comment",
+     Tool::"mcp__github__update_issue_comment",
+     Tool::"mcp__github__update_pull_request",
+     Tool::"mcp__github__create_pull_request_review",
+     Tool::"mcp__github__create_and_submit_pull_request_review",
+     Tool::"mcp__github__create_pending_pull_request_review",
+     Tool::"mcp__github__submit_pending_pull_request_review",
+     Tool::"mcp__github__delete_pending_pull_request_review",
+     Tool::"mcp__github__add_pull_request_review_comment",
+     Tool::"mcp__github__update_issue",
+     Tool::"mcp__plugin_github_github__merge_pull_request",
+     Tool::"mcp__plugin_github_github__pull_request_review_write",
+     Tool::"mcp__plugin_github_github__add_comment_to_pending_review",
+     Tool::"mcp__plugin_github_github__add_reply_to_pull_request_comment",
+     Tool::"mcp__plugin_github_github__add_issue_comment",
+     Tool::"mcp__plugin_github_github__update_issue_comment",
+     Tool::"mcp__plugin_github_github__update_pull_request",
+     Tool::"mcp__plugin_github_github__create_pull_request_review",
+     Tool::"mcp__plugin_github_github__create_and_submit_pull_request_review",
+     Tool::"mcp__plugin_github_github__create_pending_pull_request_review",
+     Tool::"mcp__plugin_github_github__submit_pending_pull_request_review",
+     Tool::"mcp__plugin_github_github__delete_pending_pull_request_review",
+     Tool::"mcp__plugin_github_github__add_pull_request_review_comment",
+     Tool::"mcp__plugin_github_github__update_issue"
+    ].contains(resource)
+};
+
+// 9. `issue_write` updates an issue or pull request (edit, close, reopen),
+//    like `gh issue edit` and `gh issue close`. Creating an issue is not
+//    gated, like `gh issue create`. Any call that does not say
+//    `method: "create"` is treated as an update.
+forbid (
+    principal,
+    action == Action::"MCP::Tool::call",
+    resource
+) when {
+    (resource == Tool::"mcp__github__issue_write" ||
+     resource == Tool::"mcp__plugin_github_github__issue_write") &&
+    !(context has input && context.input has method && context.input.method == "create")
+};
+
 // WebFetch is not gated. Claude Code's WebFetch tool only issues GET
 // requests, so it cannot post a review, comment, or webhook message, and
 // gating it by host would only block reads such as api.github.com lookups.

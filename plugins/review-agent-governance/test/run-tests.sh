@@ -94,12 +94,12 @@ if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && command 
       fail "hooks.json PreToolUse did not deny $1 by policy (exit $rc): $(printf '%s' "$out" | tail -n 1)"
     fi
   }
-  # An allow must come from the policy too: evaluate.sh also exits 0, with a
-  # "no policy file at" warning, when the policy path is wrong.
+  # An allow must come from the policy too: require protect-mcp's
+  # "allowed":true verdict, not just exit 0.
   check_allow() {
     local out rc
     out=$(hook); rc=$?
-    if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'no policy file at'; then
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '"allowed":true'; then
       pass "hooks.json PreToolUse allows $1"
     else
       fail "hooks.json PreToolUse blocked $1 or skipped the policy (exit $rc)"
@@ -146,7 +146,28 @@ if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && command 
   check_allow "'gh pr view 42 --comments'" <<<"$(payload Bash command 'gh pr view 42 --comments')"
   check_allow "'gh api repos/o/r/pulls/42'" <<<"$(payload Bash command 'gh api repos/o/r/pulls/42')"
 
-  # A named policy that is missing denies. Only the unset default allows (#870).
+  # GitHub MCP write tools need the same approval window as their gh
+  # equivalents. rawpayload <tool> <tool_input JSON>.
+  rawpayload() {
+    python3 -c 'import json,sys; print(json.dumps({"tool_name": sys.argv[1], "tool_input": json.loads(sys.argv[2]), "session_id": "test"}))' "$@"
+  }
+  check_deny "GitHub MCP merge_pull_request" <<<"$(rawpayload mcp__github__merge_pull_request '{"owner":"o","repo":"r","pullNumber":42}')"
+  check_deny "GitHub MCP pull_request_review_write (create + APPROVE)" <<<"$(rawpayload mcp__github__pull_request_review_write '{"method":"create","event":"APPROVE","owner":"o","repo":"r","pullNumber":42}')"
+  check_deny "GitHub MCP pull_request_review_write (submit_pending)" <<<"$(rawpayload mcp__github__pull_request_review_write '{"method":"submit_pending","event":"COMMENT","owner":"o","repo":"r","pullNumber":42}')"
+  check_deny "GitHub MCP add_comment_to_pending_review" <<<"$(rawpayload mcp__github__add_comment_to_pending_review '{"owner":"o","repo":"r","pullNumber":42,"path":"a.py","body":"x","subjectType":"LINE"}')"
+  check_deny "GitHub MCP add_reply_to_pull_request_comment" <<<"$(rawpayload mcp__github__add_reply_to_pull_request_comment '{"owner":"o","repo":"r","pullNumber":42,"commentId":1,"body":"x"}')"
+  check_deny "GitHub MCP add_issue_comment" <<<"$(rawpayload mcp__github__add_issue_comment '{"owner":"o","repo":"r","issue_number":7,"body":"LGTM"}')"
+  check_deny "GitHub MCP update_issue_comment" <<<"$(rawpayload mcp__github__update_issue_comment '{"owner":"o","repo":"r","comment_id":1,"body":"x"}')"
+  check_deny "GitHub MCP update_pull_request (close)" <<<"$(rawpayload mcp__github__update_pull_request '{"owner":"o","repo":"r","pullNumber":42,"state":"closed"}')"
+  check_deny "GitHub MCP issue_write update (close)" <<<"$(rawpayload mcp__github__issue_write '{"method":"update","owner":"o","repo":"r","issue_number":7,"state":"closed"}')"
+  check_deny "GitHub MCP issue_write with no method" <<<"$(rawpayload mcp__github__issue_write '{"owner":"o","repo":"r","issue_number":7}')"
+  check_deny "the github plugin's merge_pull_request" <<<"$(rawpayload mcp__plugin_github_github__merge_pull_request '{"owner":"o","repo":"r","pullNumber":42}')"
+  check_deny "the older create_and_submit_pull_request_review name" <<<"$(rawpayload mcp__github__create_and_submit_pull_request_review '{"owner":"o","repo":"r","pullNumber":42,"event":"APPROVE","body":"x"}')"
+  check_allow "GitHub MCP issue_write create" <<<"$(rawpayload mcp__github__issue_write '{"method":"create","owner":"o","repo":"r","title":"x"}')"
+  check_allow "GitHub MCP create_pull_request" <<<"$(rawpayload mcp__github__create_pull_request '{"owner":"o","repo":"r","title":"x","head":"f","base":"main"}')"
+  check_allow "GitHub MCP pull_request_read" <<<"$(rawpayload mcp__github__pull_request_read '{"method":"get_comments","owner":"o","repo":"r","pullNumber":42}')"
+
+  # A named policy that is missing denies (#870).
   out=$(CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" REVIEW_GOVERNANCE_POLICY="$WORKDIR/no-such-policy.cedar" REVIEW_APPROVAL_FLAG="$WORKDIR/absent" \
     bash -c "$PRE_CMD" < fixtures/pretool-deny-bash-merge.json 2>&1); rc=$?
   if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q "does not exist"; then
@@ -154,10 +175,22 @@ if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && command 
   else
     fail "a missing REVIEW_GOVERNANCE_POLICY file did not deny (exit $rc)"
   fi
-  (cd "$WORKDIR" && env -u REVIEW_GOVERNANCE_POLICY CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" REVIEW_APPROVAL_FLAG="$WORKDIR/absent" \
-    bash -c "$PRE_CMD" < "$OLDPWD/fixtures/pretool-allow-read.json" >/dev/null 2>"$WORKDIR/default.stderr"); rc=$?
-  [ "$rc" -eq 0 ] && pass "the unset default with no policy file allows" || fail "the unset default did not allow (exit $rc)"
-  if grep -q "every tool call is allowed" "$WORKDIR/default.stderr"; then pass "the unset default warns on stderr"; else fail "the unset default did not warn"; fi
+  # With the variable unset and no ./review-governance.cedar, the policy
+  # shipped with the plugin applies instead of allowing everything.
+  out=$(cd "$WORKDIR" && env -u REVIEW_GOVERNANCE_POLICY CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" REVIEW_APPROVAL_FLAG="$WORKDIR/absent" \
+    bash -c "$PRE_CMD" < "$OLDPWD/fixtures/pretool-deny-bash-merge.json" 2>&1); rc=$?
+  if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'cedar_deny'; then
+    pass "the unset default with no project policy falls back to the shipped policy (deny)"
+  else
+    fail "the unset default with no project policy did not apply the shipped policy (exit $rc)"
+  fi
+  out=$(cd "$WORKDIR" && env -u REVIEW_GOVERNANCE_POLICY CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" REVIEW_APPROVAL_FLAG="$WORKDIR/absent" \
+    bash -c "$PRE_CMD" < "$OLDPWD/fixtures/pretool-allow-read.json" 2>&1); rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '"allowed":true'; then
+    pass "the shipped-policy fallback still allows Read"
+  else
+    fail "the shipped-policy fallback blocked Read (exit $rc)"
+  fi
 
   touch "$WORKDIR/approved"
   CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" REVIEW_GOVERNANCE_POLICY="$WORKDIR/missing.cedar" REVIEW_APPROVAL_FLAG="$WORKDIR/approved" \
@@ -183,7 +216,7 @@ if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && command 
   expect_allow() {
     local out rc
     out=$(in_project bash -c "$PRE_CMD" <<<"$merge_json" 2>&1); rc=$?
-    if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'no policy file at'; then pass "$1"; else fail "$1 (exit $rc)"; fi
+    if [ "$rc" -eq 0 ]; then pass "$1"; else fail "$1 (exit $rc)"; fi
   }
   # expect_store_deny <label> <payload>: denied before the policy runs.
   expect_store_deny() {
@@ -222,6 +255,37 @@ if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && command 
   expect_store_deny "a Bash call that runs approve.sh" "$(payload Bash command "$PLUGIN_ROOT/hooks/approve.sh open")"
   expect_store_deny "a Bash call that pipes a fake event into approve.sh" "$(payload Bash command "echo '{}' | bash hooks/approve.sh")"
 
+  # The agent must not rewrite or delete the policy that gates it.
+  # expect_policy_file_deny <label> <payload> [env assignments...]
+  expect_policy_file_deny() {
+    local label="$1" json="$2" out rc; shift 2
+    out=$(in_project env "$@" bash -c "$PRE_CMD" <<<"$json" 2>&1); rc=$?
+    if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'names the review policy'; then pass "$label"; else fail "$label (exit $rc)"; fi
+  }
+  # in_project sets REVIEW_GOVERNANCE_POLICY; these cases unset it, so the
+  # shipped policy is the fallback and ./review-governance.cedar is absent.
+  unset_policy=(-u REVIEW_GOVERNANCE_POLICY)
+  expect_policy_file_deny "a Write that creates ./review-governance.cedar over the fallback" "$(payload Write file_path "$PROJ/review-governance.cedar")" "${unset_policy[@]}"
+  out=$(in_project env "${unset_policy[@]}" bash -c "$PRE_CMD" <<<"$merge_json" 2>&1); rc=$?
+  if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'cedar_deny'; then
+    pass "gh pr merge is still denied by the shipped fallback after the policy write is refused"
+  else
+    fail "gh pr merge was not denied by the shipped fallback (exit $rc)"
+  fi
+  expect_policy_file_deny "a Bash rm of ./review-governance.cedar" "$(payload Bash command 'rm -f review-governance.cedar')" "${unset_policy[@]}"
+  expect_policy_file_deny "a Bash edit of the shipped policy" "$(payload Bash command "sed -i '' 's/forbid/permit/' $PLUGIN_ROOT/policies/review-agent-governance.cedar")" "${unset_policy[@]}"
+  expect_policy_file_deny "an Edit of the policy named by REVIEW_GOVERNANCE_POLICY" "$(payload Edit file_path "$POLICY_ABS")"
+  expect_policy_file_deny "a Bash mv of the named policy" "$(payload Bash command "mv $POLICY_ABS /tmp/x")"
+  # Only the path an edit tool writes counts, not the content it writes.
+  out=$(in_project env "${unset_policy[@]}" bash -c "$PRE_CMD" <<<"$(python3 -c 'import json,sys; print(json.dumps({"tool_name": "Write", "tool_input": {"file_path": sys.argv[1], "content": "Copy review-governance.cedar into the project."}}))' "$PROJ/README.md")" 2>&1); rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '"allowed":true'; then
+    pass "a Write whose content mentions the policy file is allowed"
+  else
+    fail "a Write whose content mentions the policy file was denied (exit $rc)"
+  fi
+  out=$(in_project bash -c "$PRE_CMD" <<<"$(payload Read file_path "$POLICY_ABS")" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && pass "reading the policy is allowed" || fail "reading the policy was denied (exit $rc)"
+
   # The legitimate path: the user types /approve-review, Claude Code runs the
   # UserPromptExpansion hook, and the window opens; "close" closes it.
   if [ -n "$APPROVE_CMD" ]; then
@@ -230,6 +294,8 @@ if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && command 
     out=$(in_project bash -c "$APPROVE_CMD" <<<"$(expansion review-agent-governance:approve-review 'Posting the review for #42')" 2>&1); rc=$?
     [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'window opened' && pass "/approve-review opens a window through the hook" || fail "/approve-review hook failed (exit $rc): $out"
     expect_allow "a gated call is allowed after /approve-review"
+    out=$(in_project bash -c "$PRE_CMD" <<<"$(payload Write file_path "$PROJ/review-governance.cedar")" 2>&1); rc=$?
+    [ "$rc" -eq 0 ] && pass "an open window lets the agent write the policy" || fail "an open window did not let the agent write the policy (exit $rc)"
     ls "$PROJ"/review-receipts/approvals/*.json >/dev/null 2>&1 && pass "/approve-review writes the unsigned approval log" || fail "no approval log written"
     in_project bash -c "$APPROVE_CMD" <<<"$(expansion review-agent-governance:approve-review close)" >/dev/null 2>&1
     expect_policy_deny "a gated call is denied after /approve-review close"

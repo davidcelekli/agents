@@ -40,7 +40,10 @@ cp .claude/plugins/review-agent-governance/policies/review-agent-governance.ceda
    ./review-governance.cedar
 ```
 
-You can edit this file to match your project's specific rules. See
+Run this in your own terminal: outside an approval window the hook denies
+agent tool calls that name the policy file. If you skip this step, the policy
+shipped with the plugin applies. You can edit this file to match your
+project's specific rules. See
 `../agents/review-policy-author.md` for guidance on authoring review
 policies.
 
