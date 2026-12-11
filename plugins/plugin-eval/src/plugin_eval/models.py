@@ -40,6 +40,9 @@ class EvalConfig(BaseModel):
     verbose: bool = False
     corpus_path: str | None = None
     judges: int = Field(default=1, ge=1, le=5)
+    # Opt-in judge calibration gate: a report written by `plugin-eval calibrate`.
+    calibration_path: str | None = None
+    calibration_floor: float = Field(default=0.8, ge=0.0, le=1.0)
     monte_carlo_n: int | None = None
 
 

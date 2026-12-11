@@ -108,6 +108,10 @@ class Reporter:
             lines.append(f"| {layer.layer} | {layer.score:.3f} | {ap_count} |")
         lines.append("")
 
+        judge_layer = next((lr for lr in result.layers if lr.layer == "judge"), None)
+        if judge_layer is not None:
+            lines.extend(self._judge_markdown(judge_layer.metadata))
+
         # Dimension Scores
         if result.composite and result.composite.dimensions:
             lines.append("## Dimension Scores")
@@ -158,6 +162,46 @@ class Reporter:
         lines.append("")
 
         return "\n".join(lines)
+
+    @staticmethod
+    def _judge_markdown(metadata: dict) -> list[str]:
+        """Judge panel agreement and calibration status, when present."""
+        lines: list[str] = []
+        panel = metadata.get("judges")
+        if isinstance(panel, dict) and isinstance(panel.get("agreement"), dict):
+            lines += ["## Judge Panel", ""]
+            lines.append(f"{panel.get('count')} judge runs; scores below are each run's.")
+            lines.append("")
+            lines.append("| Dimension | Per judge | Spread | Pairs within 0.25 |")
+            lines.append("|-----------|-----------|--------|-------------------|")
+            per_judge = panel.get("per_judge") or []
+            for dim, agreement in panel["agreement"].items():
+                scores = ", ".join(
+                    "—" if j.get(dim) is None else f"{j[dim]:.2f}" for j in per_judge
+                )
+                spread = agreement.get("spread")
+                pairs = agreement.get("pairwise_agreement")
+                lines.append(
+                    f"| {dim} | {scores} | "
+                    f"{'—' if spread is None else f'{spread:.2f}'} | "
+                    f"{'—' if pairs is None else f'{pairs:.0%}'} |"
+                )
+            lines.append("")
+        calibration = metadata.get("calibration")
+        if isinstance(calibration, dict) and isinstance(calibration.get("dimensions"), dict):
+            lines += ["## Judge Calibration", ""]
+            lines.append(
+                f"Label set `{calibration.get('label_set')}`, floor "
+                f"{calibration.get('floor')}. Uncalibrated judge scores are not "
+                "used in the composite."
+            )
+            lines.append("")
+            lines.append("| Dimension | Status | Reason |")
+            lines.append("|-----------|--------|--------|")
+            for dim, info in calibration["dimensions"].items():
+                lines.append(f"| {dim} | {info.get('status')} | {info.get('reason')} |")
+            lines.append("")
+        return lines
 
     # ------------------------------------------------------------------
     # HTML

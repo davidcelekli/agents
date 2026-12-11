@@ -149,6 +149,48 @@ def _measured_score(result: Any, key: str) -> float | None:
     return float(val) if isinstance(val, (int, float)) else None
 
 
+_DIMENSIONS: tuple[str, ...] = (
+    "triggering_accuracy",
+    "orchestration_fitness",
+    "output_quality",
+    "scope_calibration",
+)
+
+# Two judges agree on a dimension when their scores are within one rubric step.
+AGREEMENT_TOLERANCE = 0.25
+
+
+def _panel_scores(panel: tuple[Any, Any, Any, Any]) -> dict[str, float | None]:
+    """Map one judge's four raw responses to dimension scores (None = unmeasured)."""
+    triggering, orchestration, output_quality, scope = panel
+    return {
+        "triggering_accuracy": _measured_score(triggering, "f1"),
+        "orchestration_fitness": _measured_score(orchestration, "score"),
+        "output_quality": _measured_score(output_quality, "score"),
+        "scope_calibration": _measured_score(scope, "score"),
+    }
+
+
+def judge_agreement(per_judge: list[dict[str, float | None]], dim: str) -> dict[str, Any]:
+    """Summarize how closely the judges agree on one dimension.
+
+    `spread` is max - min of the measured scores. `pairwise_agreement` is the
+    share of judge pairs whose scores are within AGREEMENT_TOLERANCE; it is
+    None when fewer than two judges measured the dimension.
+    """
+    scores: list[float] = [v for s in per_judge if (v := s[dim]) is not None]
+    pairs = [(a, b) for i, a in enumerate(scores) for b in scores[i + 1 :]]
+    return {
+        "measured": len(scores),
+        "spread": (max(scores) - min(scores)) if scores else None,
+        "pairwise_agreement": (
+            sum(abs(a - b) <= AGREEMENT_TOLERANCE + 1e-9 for a, b in pairs) / len(pairs)
+            if pairs
+            else None
+        ),
+    }
+
+
 @dataclass
 class JudgeConfig:
     judges: int = 1
@@ -172,31 +214,35 @@ class JudgeAnalyzer:
     # ------------------------------------------------------------------
 
     async def analyze_skill(self, skill_or_dir: Path | ParsedSkill) -> LayerResult:
-        """Run all 4 assessments concurrently and return a LayerResult."""
+        """Run the 4 assessments once per judge and return a LayerResult.
+
+        With `judges` > 1, each judge is a separate run of all four
+        assessments. The sub-score for a dimension is the mean of the judges
+        that measured it, and metadata["judges"] holds each judge's scores and
+        how far apart they are.
+        """
         skill = skill_or_dir if isinstance(skill_or_dir, ParsedSkill) else parse_skill(skill_or_dir)
         # Local to this call so concurrent/repeated analyze_skill invocations on
         # the same analyzer instance never mix or accumulate token counts.
         model_usage: dict[str, int] = {}
-        triggering, orchestration, output_quality, scope = await asyncio.gather(
-            self.assess_triggering(skill, model_usage),
-            self.assess_orchestration(skill, model_usage),
-            self.assess_output_quality(skill, model_usage),
-            self.assess_scope(skill, model_usage),
+        panels = await asyncio.gather(
+            *(self._run_panel(skill, model_usage) for _ in range(self.config.judges))
         )
 
-        raw_scores: dict[str, float | None] = {
-            "triggering_accuracy": _measured_score(triggering, "f1"),
-            "orchestration_fitness": _measured_score(orchestration, "score"),
-            "output_quality": _measured_score(output_quality, "score"),
-            "scope_calibration": _measured_score(scope, "score"),
-        }
-        sub_scores: dict[str, float] = {k: v for k, v in raw_scores.items() if v is not None}
-        unmeasured = sorted(k for k, v in raw_scores.items() if v is None)
+        per_judge = [_panel_scores(panel) for panel in panels]
+        sub_scores: dict[str, float] = {}
+        for dim in _DIMENSIONS:
+            measured: list[float] = [v for scores in per_judge if (v := scores[dim]) is not None]
+            if measured:
+                sub_scores[dim] = sum(measured) / len(measured)
+        unmeasured = sorted(d for d in _DIMENSIONS if d not in sub_scores)
 
         # Layer score is display-only; the composite engine blends per-dimension
         # sub_scores (omitted keys are excluded). Use the mean of measured dims.
         score = sum(sub_scores.values()) / len(sub_scores) if sub_scores else 0.0
 
+        # The first judge's raw responses keep the single-judge metadata shape.
+        triggering, orchestration, output_quality, scope = panels[0]
         metadata: dict = {
             "triggering": triggering,
             "orchestration": orchestration,
@@ -205,6 +251,12 @@ class JudgeAnalyzer:
             "unmeasured": unmeasured,
             "model_usage": model_usage,
         }
+        if self.config.judges > 1:
+            metadata["judges"] = {
+                "count": self.config.judges,
+                "per_judge": per_judge,
+                "agreement": {dim: judge_agreement(per_judge, dim) for dim in _DIMENSIONS},
+            }
 
         return LayerResult(
             layer="judge",
@@ -212,6 +264,18 @@ class JudgeAnalyzer:
             sub_scores=sub_scores,
             metadata=metadata,
         )
+
+    async def _run_panel(
+        self, skill: ParsedSkill, model_usage: dict[str, int]
+    ) -> tuple[dict, dict, dict, dict]:
+        """One judge: the four assessments, run concurrently."""
+        triggering, orchestration, output_quality, scope = await asyncio.gather(
+            self.assess_triggering(skill, model_usage),
+            self.assess_orchestration(skill, model_usage),
+            self.assess_output_quality(skill, model_usage),
+            self.assess_scope(skill, model_usage),
+        )
+        return triggering, orchestration, output_quality, scope
 
     # ------------------------------------------------------------------
     # Individual assessments

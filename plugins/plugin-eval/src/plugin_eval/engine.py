@@ -110,11 +110,11 @@ class EvalEngine:
                     return judge_result, mc_result
 
                 judge_result, mc_result = asyncio.run(_run_llm_layers(judge, mc, skill))
-                layers.append(judge_result)
+                layers.append(self._calibrated(judge_result))
                 layers.append(mc_result)
             else:
                 judge_result = asyncio.run(judge.analyze_skill(skill))
-                layers.append(judge_result)
+                layers.append(self._calibrated(judge_result))
 
         composite = self._build_composite(layers)
 
@@ -158,6 +158,20 @@ class EvalEngine:
             layers=layers,
             composite=composite,
             model_usage=self._merge_model_usage(layers),
+        )
+
+    def _calibrated(self, judge_result: LayerResult) -> LayerResult:
+        """Withhold judge dimensions that a calibration report does not support.
+
+        Without `calibration_path` the judge result is returned unchanged.
+        """
+        if not self.config.calibration_path:
+            return judge_result
+        from plugin_eval.calibration import apply_calibration, load_report
+
+        report = load_report(Path(self.config.calibration_path))
+        return apply_calibration(
+            judge_result, report, self.config.calibration_floor, self.config.judges
         )
 
     # ------------------------------------------------------------------

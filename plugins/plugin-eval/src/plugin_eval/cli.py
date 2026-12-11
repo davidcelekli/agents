@@ -41,10 +41,16 @@ def _run_score(
     verbose: bool,
     concurrency: int,
     threshold: float | None,
+    judges: int = 1,
+    calibration: Path | None = None,
+    calibration_floor: float = 0.8,
 ) -> int:
     """Core scoring logic; returns exit code."""
     if not path.exists():
         console.print(f"[red]Error: Path does not exist: {path}[/red]")
+        raise typer.Exit(code=2)
+    if calibration is not None and not calibration.is_file():
+        console.print(f"[red]Error: Calibration report does not exist: {calibration}[/red]")
         raise typer.Exit(code=2)
 
     config = EvalConfig(
@@ -52,6 +58,9 @@ def _run_score(
         output_format=output,
         verbose=verbose,
         concurrency=concurrency,
+        judges=judges,
+        calibration_path=str(calibration) if calibration is not None else None,
+        calibration_floor=calibration_floor,
     )
     engine = EvalEngine(config)
 
@@ -94,6 +103,15 @@ def _run_score(
                 f"layers. Check that claude-agent-sdk is installed and a model is "
                 f"configured (run with --verbose for details)."
             )
+        calibration_meta = judge_layer.metadata.get("calibration")
+        if isinstance(calibration_meta, dict):
+            withheld = sorted(calibration_meta.get("uncalibrated_scores") or {})
+            if withheld:
+                stderr_console.print(
+                    f"[yellow]warning:[/yellow] judge scores for {', '.join(withheld)} "
+                    f"are uncalibrated against the human labels and were left out of "
+                    f"the composite; see the judge layer's calibration metadata."
+                )
 
     if (
         threshold is not None
@@ -115,9 +133,28 @@ def score(
     threshold: float | None = typer.Option(  # noqa: B008
         None, help="Minimum score threshold; exit code 1 if below"
     ),
+    judges: int = typer.Option(  # noqa: B008
+        1, min=1, max=5, help="Separate LLM judge runs; scores are averaged"
+    ),
+    calibration: Path | None = typer.Option(  # noqa: B008
+        None, help="Calibration report from `plugin-eval calibrate`; gates judge scores"
+    ),
+    calibration_floor: float = typer.Option(  # noqa: B008
+        0.8, min=0.0, max=1.0, help="Minimum Wilson 95% lower bound for a judge dimension"
+    ),
 ) -> None:
     """Evaluate a plugin or skill directory and report its quality score."""
-    exit_code = _run_score(path, depth, output, verbose, concurrency, threshold)
+    exit_code = _run_score(
+        path,
+        depth,
+        output,
+        verbose,
+        concurrency,
+        threshold,
+        judges,
+        calibration,
+        calibration_floor,
+    )
     if exit_code != 0:
         raise typer.Exit(code=exit_code)
 
@@ -129,11 +166,88 @@ def certify(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),  # noqa: B008
     concurrency: int = typer.Option(4, help="Max concurrent LLM calls"),  # noqa: B008
     threshold: float | None = typer.Option(None, help="Minimum score threshold"),  # noqa: B008
+    judges: int = typer.Option(  # noqa: B008
+        1, min=1, max=5, help="Separate LLM judge runs; scores are averaged"
+    ),
+    calibration: Path | None = typer.Option(  # noqa: B008
+        None, help="Calibration report from `plugin-eval calibrate`; gates judge scores"
+    ),
+    calibration_floor: float = typer.Option(  # noqa: B008
+        0.8, min=0.0, max=1.0, help="Minimum Wilson 95% lower bound for a judge dimension"
+    ),
 ) -> None:
     """Certify a plugin or skill (runs at deep depth)."""
-    exit_code = _run_score(path, Depth.DEEP, output, verbose, concurrency, threshold)
+    exit_code = _run_score(
+        path,
+        Depth.DEEP,
+        output,
+        verbose,
+        concurrency,
+        threshold,
+        judges,
+        calibration,
+        calibration_floor,
+    )
     if exit_code != 0:
         raise typer.Exit(code=exit_code)
+
+
+@app.command()
+def calibrate(
+    labels: Path = typer.Argument(..., help="Human label file (JSON)"),  # noqa: B008
+    report: Path = typer.Option(  # noqa: B008
+        Path("judge-calibration.json"), help="Where to write the calibration report"
+    ),
+    judges: int = typer.Option(  # noqa: B008
+        1, min=1, max=5, help="Separate LLM judge runs; scores are averaged"
+    ),
+    concurrency: int = typer.Option(4, help="Max concurrent LLM calls"),  # noqa: B008
+    floor: float = typer.Option(  # noqa: B008
+        0.8, min=0.0, max=1.0, help="Floor used for the status column"
+    ),
+) -> None:
+    """Measure LLM judge agreement with human labels (Wilson 95% lower bound)."""
+    if not labels.is_file():
+        console.print(f"[red]Error: Label file does not exist: {labels}[/red]")
+        raise typer.Exit(code=2)
+    import asyncio
+
+    from plugin_eval.calibration import (
+        calibrate as run_calibration,
+    )
+    from plugin_eval.calibration import (
+        dimension_status,
+        load_label_set,
+        write_report,
+    )
+    from plugin_eval.layers.judge import JudgeAnalyzer, JudgeConfig
+
+    try:
+        label_set, root = load_label_set(labels)
+    except ValueError as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=2) from exc
+    typer.echo(EXPERIMENTAL_NOTE, err=True)
+    analyzer = JudgeAnalyzer(JudgeConfig(judges=judges, concurrency=concurrency))
+    result = asyncio.run(run_calibration(label_set, root, analyzer.analyze_skill, judges))
+    write_report(result, report)
+
+    lines = [
+        f"# Judge calibration: {result.label_set}",
+        "",
+        f"Provenance: {result.provenance}",
+        "",
+        "| Dimension | Agree | Unmeasured | Wilson 95% | Status |",
+        "|---|---|---|---|---|",
+    ]
+    for dim, cal in result.dimensions.items():
+        status, _ = dimension_status(result, dim, floor, judges)
+        lines.append(
+            f"| {dim} | {cal.agreements}/{cal.trials} | {cal.unmeasured} | "
+            f"[{cal.wilson_lower:.2f}, {cal.wilson_upper:.2f}] | {status} |"
+        )
+    lines += ["", f"Report written to {report}"]
+    typer.echo("\n".join(lines))
 
 
 @app.command()

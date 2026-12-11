@@ -1,0 +1,16 @@
+{
+  "name": "seed",
+  "provenance": "SEED DATA, not a validation set. Drafted by a contributor with AI assistance and not yet reviewed by a second person. It exists to exercise `plugin-eval calibrate`. With 4 labels per dimension, even full agreement gives a Wilson 95% lower bound of 0.51, below the default floor of 0.8, so this set can never mark the judge calibrated. Replace it with labels written by people, for example from the trace-based error analysis in evals/README.md.",
+  "root": "../..",
+  "tolerance": 0.25,
+  "labels": [
+    {"skill": "plugins/shell-scripting/skills/bash-defensive-patterns", "dimension": "orchestration_fitness", "score": 1.0, "labeler": "seed-unreviewed", "note": "Reference content only; no tool or agent coordination."},
+    {"skill": "plugins/shell-scripting/skills/bash-defensive-patterns", "dimension": "scope_calibration", "score": 0.75, "labeler": "seed-unreviewed", "note": "One domain (defensive Bash); the trigger list also reaches into logging and monitoring."},
+    {"skill": "plugins/shell-scripting/skills/bats-testing-patterns", "dimension": "orchestration_fitness", "score": 1.0, "labeler": "seed-unreviewed", "note": "Test patterns and examples; no coordination logic."},
+    {"skill": "plugins/shell-scripting/skills/bats-testing-patterns", "dimension": "scope_calibration", "score": 0.75, "labeler": "seed-unreviewed", "note": "Coherent: Bats tests for shell scripts, including CI wiring."},
+    {"skill": "plugins/shell-scripting/skills/shellcheck-configuration", "dimension": "orchestration_fitness", "score": 1.0, "labeler": "seed-unreviewed", "note": "Configuration guidance; no coordination logic."},
+    {"skill": "plugins/shell-scripting/skills/shellcheck-configuration", "dimension": "scope_calibration", "score": 0.75, "labeler": "seed-unreviewed", "note": "Coherent: ShellCheck setup and use."},
+    {"skill": "plugins/review-agent-governance/skills/review-agent-setup", "dimension": "orchestration_fitness", "score": 0.75, "labeler": "seed-unreviewed", "note": "A setup procedure the user follows step by step; documented inputs and outputs, a little multi-step coordination."},
+    {"skill": "plugins/review-agent-governance/skills/review-agent-setup", "dimension": "scope_calibration", "score": 0.75, "labeler": "seed-unreviewed", "note": "One coherent job: set up and use the review-approval gate."}
+  ]
+}

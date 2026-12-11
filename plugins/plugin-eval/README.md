@@ -38,6 +38,7 @@ uv run plugin-eval certify path/to/skill
 | `plugin-eval score`   | `/eval`     | Score a plugin or skill                            |
 | `plugin-eval certify` | `/certify`  | Score at deep depth and assign a badge             |
 | `plugin-eval compare` | `/compare`  | Compare two skills                                 |
+| `plugin-eval calibrate` | none      | Measure judge agreement with human labels          |
 | `plugin-eval init`    | none        | Write a corpus index, which no other command reads |
 
 ## Documentation

@@ -24,4 +24,6 @@ The LLM judge and Monte Carlo layers of plugin-eval are experimental. They have 
 
 A trace-based eval program is in progress. It follows the method that Hamel Husain and Shreya Shankar teach, which starts with error analysis. People read traces of real Claude Code sessions that use these skills and write down what went wrong. Checks are then written for the failures they find, and an LLM judge is trusted only after it has been checked against human labels.
 
+The labels that come out of this work can feed `plugin-eval calibrate` (see [`docs/plugin-eval.md`](../docs/plugin-eval.md)). The command runs the judge on labelled skills, measures how often it agrees with the people, and writes a report. `plugin-eval score --calibration <report>` then leaves out of the composite any judge dimension whose agreement has a Wilson 95% lower bound below the floor. The command reads labels and does not collect traces. `judge-labels/seed.json` is a small seed set drafted with AI assistance, not reviewed, and too small to pass the floor. It should be replaced by labels from the error analysis.
+
 The traces come from Claude Code subagents that run on the maintainer's Claude plan. Nothing in this repository calls a model API to make them, and the traces stay outside the repository because they contain local file paths.
